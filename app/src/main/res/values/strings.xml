@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">Audio Quality</string>
+    <string name="widget_name">Calidad de Audio</string>
+    <string name="widget_description">Muestra el códec Bluetooth, frecuencia de muestreo, DAC USB-C y pista actual.</string>
+    <string name="notification_listener_label">Monitor de reproducción (Audio Quality)</string>
+</resources>
