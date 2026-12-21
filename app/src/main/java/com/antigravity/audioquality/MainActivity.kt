@@ -2,6 +2,8 @@ package com.antigravity.audioquality
 
 import android.Manifest
 import android.appwidget.AppWidgetManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -130,6 +132,11 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("AudioFlinger / Códec (En vivo)")
                         .setMessage(raw)
+                        .setNeutralButton("Copiar") { _, _ ->
+                            val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("AudioFlinger", raw))
+                            Toast.makeText(this, "Copiado al portapapeles", Toast.LENGTH_SHORT).show()
+                        }
                         .setPositiveButton("Cerrar", null)
                         .show()
                 }
