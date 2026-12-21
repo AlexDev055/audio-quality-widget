@@ -4,6 +4,7 @@ import android.Manifest
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -17,7 +18,9 @@ import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
@@ -28,9 +31,22 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewNowPlaying: TextView
     private lateinit var tvBtStatus: TextView
     private lateinit var tvNotifStatus: TextView
+    private lateinit var tvShizukuStatus: TextView
+    private lateinit var tvUsbMixerStatus: TextView
     private lateinit var btnGrantBt: Button
+    private lateinit var btnGrantShizuku: Button
 
     private var audioManager: AudioManager? = null
+
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { _, grantResult ->
+        runOnUiThread {
+            updatePermissionLabels()
+            refreshPreviewAndWidget()
+            if (grantResult == PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(this, "Shizuku autorizado ✓", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     private val btPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -67,9 +83,14 @@ class MainActivity : AppCompatActivity() {
         previewNowPlaying = findViewById(R.id.preview_now_playing)
         tvBtStatus = findViewById(R.id.tv_bt_perm_status)
         tvNotifStatus = findViewById(R.id.tv_notif_perm_status)
+        tvShizukuStatus = findViewById(R.id.tv_shizuku_status)
+        tvUsbMixerStatus = findViewById(R.id.tv_usb_mixer_status)
         btnGrantBt = findViewById(R.id.btn_grant_bt)
+        btnGrantShizuku = findViewById(R.id.btn_grant_shizuku)
 
         audioManager = getSystemService(AUDIO_SERVICE) as? AudioManager
+
+        Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
 
         findViewById<Button>(R.id.btn_app_refresh).setOnClickListener {
             refreshPreviewAndWidget()
@@ -90,6 +111,46 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btn_grant_notif).setOnClickListener {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
+
+        btnGrantShizuku.setOnClickListener {
+            if (!ShizukuAudioReader.isShizukuRunning()) {
+                Toast.makeText(
+                    this,
+                    "Abre la app de Shizuku e iníciala primero (Depuración inalámbrica).",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                ShizukuAudioReader.requestPermission()
+            }
+        }
+
+        findViewById<Button>(R.id.btn_raw_af).setOnClickListener {
+            ShizukuAudioReader.readRawDiagnosticAsync(this) { raw ->
+                runOnUiThread {
+                    AlertDialog.Builder(this)
+                        .setTitle("AudioFlinger / Códec (En vivo)")
+                        .setMessage(raw)
+                        .setPositiveButton("Cerrar", null)
+                        .show()
+                }
+            }
+        }
+
+        findViewById<Button>(R.id.btn_usb_mixer_test).setOnClickListener {
+            showUsbMixerPicker()
+        }
+
+        findViewById<Button>(R.id.btn_usb_mixer_reset).setOnClickListener {
+            val msg = UsbMixerHelper.applyMixerAndHoldDoor(this, null)
+            tvUsbMixerStatus.text = msg
+            refreshPreviewAndWidget()
+        }
+    }
+
+    override fun onDestroy() {
+        Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
+        UsbMixerHelper.stopSilentHold()
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -102,6 +163,29 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         audioManager?.unregisterAudioDeviceCallback(deviceCallback)
         super.onPause()
+    }
+
+    private fun showUsbMixerPicker() {
+        val options = UsbMixerHelper.getSupportedMixerLabels(this)
+        if (options.isEmpty()) {
+            Toast.makeText(
+                this,
+                "Conecta tu DAC USB-C (o el sistema no reportó perfiles de mixer).",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val labels = options.map { it.first }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Perfiles de Mixer USB-C")
+            .setItems(labels) { _, idx ->
+                val chosen = options[idx].second
+                val msg = UsbMixerHelper.applyMixerAndHoldDoor(this, chosen)
+                tvUsbMixerStatus.text = msg
+                refreshPreviewAndWidget()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun updatePermissionLabels() {
@@ -125,6 +209,27 @@ class MainActivity : AppCompatActivity() {
         } else {
             tvNotifStatus.text = "Acceso a notificaciones: Pendiente"
             tvNotifStatus.setTextColor(Color.parseColor("#FBBF24"))
+        }
+
+        when {
+            !ShizukuAudioReader.isShizukuRunning() -> {
+                tvShizukuStatus.text = "Shizuku: No iniciado"
+                tvShizukuStatus.setTextColor(Color.parseColor("#FBBF24"))
+                btnGrantShizuku.isEnabled = true
+                btnGrantShizuku.text = "Conectar Shizuku"
+            }
+            !ShizukuAudioReader.hasShizukuPermission() -> {
+                tvShizukuStatus.text = "Shizuku: Iniciado (falta permiso)"
+                tvShizukuStatus.setTextColor(Color.parseColor("#FBBF24"))
+                btnGrantShizuku.isEnabled = true
+                btnGrantShizuku.text = "Autorizar Shizuku"
+            }
+            else -> {
+                tvShizukuStatus.text = "Shizuku: Conectado y autorizado ✓"
+                tvShizukuStatus.setTextColor(Color.parseColor("#34D399"))
+                btnGrantShizuku.isEnabled = false
+                btnGrantShizuku.text = "Shizuku activo"
+            }
         }
     }
 

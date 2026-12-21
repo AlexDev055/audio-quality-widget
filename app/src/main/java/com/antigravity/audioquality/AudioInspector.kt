@@ -88,7 +88,7 @@ object AudioInspector {
         // Priority: USB-C DAC -> Bluetooth A2DP -> BLE Audio -> Wired -> Speaker
         when {
             usbDevice != null -> {
-                onResult(buildUsbSnapshot(audioManager, usbDevice, nowPlaying, timeStr))
+                inspectUsbWithShizuku(appContext, audioManager, usbDevice, nowPlaying, timeStr, onResult)
             }
 
             btA2dpDevice != null -> {
@@ -166,6 +166,61 @@ object AudioInspector {
                     )
                 )
             }
+        }
+    }
+
+    private fun inspectUsbWithShizuku(
+        context: Context,
+        audioManager: AudioManager,
+        device: AudioDeviceInfo,
+        nowPlaying: String,
+        timeStr: String,
+        onResult: (AudioQualitySnapshot) -> Unit
+    ) {
+        val base = buildUsbSnapshot(audioManager, device, nowPlaying, timeStr)
+        if (!ShizukuAudioReader.hasShizukuPermission()) {
+            onResult(base)
+            return
+        }
+
+        ShizukuAudioReader.readAudioFlingerAsync(
+            context = context,
+            preferUsb = true,
+            preferBt = false
+        ) { af ->
+            if (af?.sampleRateHz == null) {
+                onResult(base)
+                return@readAudioFlingerAsync
+            }
+
+            val rateStr = formatHz(af.sampleRateHz)
+            val fmtStr = af.formatLabel
+                ?.replace("PCM ", "")
+                ?.replace("packed", "")
+                ?.trim()
+            val isBitPerfect = af.flags?.contains("BIT_PERFECT", ignoreCase = true) == true
+            val isDirect = af.flags?.contains("DIRECT", ignoreCase = true) == true
+            val modeTag = when {
+                isBitPerfect -> "BIT-PERFECT"
+                isDirect -> "DIRECT"
+                af.isStandby -> "En espera"
+                else -> "En vivo"
+            }
+
+            val primary = listOfNotNull(rateStr, fmtStr, modeTag).joinToString(" · ")
+            val ratesText = formatSampleRates(device.sampleRates)
+            val bitsText = formatEncodings(device.encodings)
+            val capParts = mutableListOf<String>()
+            if (ratesText.isNotBlank()) capParts.add("DAC: $ratesText")
+            if (bitsText.isNotBlank()) capParts.add(bitsText)
+            val secondary = capParts.joinToString(" · ").ifBlank { base.secondaryDetails }
+
+            onResult(
+                base.copy(
+                    primaryQuality = primary,
+                    secondaryDetails = secondary
+                )
+            )
         }
     }
 
@@ -270,6 +325,7 @@ object AudioInspector {
                 object : BluetoothProfile.ServiceListener {
                     override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
                         var snapshot: AudioQualitySnapshot? = null
+                        var resolvedDeviceName = fallbackName
                         try {
                             val a2dp = proxy as? BluetoothA2dp
                             val connected = a2dp?.connectedDevices.orEmpty()
@@ -278,6 +334,7 @@ object AudioInspector {
                             } ?: connected.firstOrNull()
 
                             val deviceName = activeDevice?.name?.ifBlank { fallbackName } ?: fallbackName
+                            resolvedDeviceName = deviceName
                             val codecStatus = getCodecStatusViaReflection(a2dp, activeDevice)
                             val codecConfig = codecStatus?.codecConfig
 
@@ -302,15 +359,6 @@ object AudioInspector {
                                     nowPlaying = nowPlaying,
                                     updatedTime = timeStr
                                 )
-                            } else {
-                                snapshot = AudioQualitySnapshot(
-                                    outputBadge = "BLUETOOTH",
-                                    deviceName = deviceName,
-                                    primaryQuality = "A2DP conectado",
-                                    secondaryDetails = "El dispositivo no reportó detalles del códec",
-                                    nowPlaying = nowPlaying,
-                                    updatedTime = timeStr
-                                )
                             }
                         } catch (_: SecurityException) {
                             snapshot = AudioQualitySnapshot(
@@ -322,30 +370,62 @@ object AudioInspector {
                                 updatedTime = timeStr
                             )
                         } catch (_: Throwable) {
-                            snapshot = AudioQualitySnapshot(
-                                outputBadge = "BLUETOOTH",
-                                deviceName = fallbackName,
-                                primaryQuality = "Bluetooth A2DP",
-                                secondaryDetails = "Sin lectura de códec disponible",
-                                nowPlaying = nowPlaying,
-                                updatedTime = timeStr
-                            )
+                            // Will try Shizuku fallback below
                         } finally {
                             if (proxy != null) {
                                 adapter.closeProfileProxy(BluetoothProfile.A2DP, proxy)
                             }
                         }
 
-                        onResult(
-                            snapshot ?: AudioQualitySnapshot(
-                                outputBadge = "BLUETOOTH",
-                                deviceName = fallbackName,
-                                primaryQuality = "Bluetooth A2DP",
-                                secondaryDetails = "Conectado",
-                                nowPlaying = nowPlaying,
-                                updatedTime = timeStr
+                        if (snapshot != null) {
+                            onResult(snapshot)
+                        } else if (ShizukuAudioReader.hasShizukuPermission()) {
+                            ShizukuAudioReader.readBluetoothCodecAsync(context) { bt ->
+                                if (bt != null) {
+                                    val primary = listOfNotNull(
+                                        bt.codecName,
+                                        bt.sampleRate,
+                                        bt.bitsPerSample
+                                    ).joinToString(" · ")
+                                    val secondary = listOfNotNull(
+                                        bt.channelMode,
+                                        "Leído vía Shizuku"
+                                    ).joinToString(" · ")
+                                    onResult(
+                                        AudioQualitySnapshot(
+                                            outputBadge = "BLUETOOTH",
+                                            deviceName = resolvedDeviceName,
+                                            primaryQuality = primary,
+                                            secondaryDetails = secondary,
+                                            nowPlaying = nowPlaying,
+                                            updatedTime = timeStr
+                                        )
+                                    )
+                                } else {
+                                    onResult(
+                                        AudioQualitySnapshot(
+                                            outputBadge = "BLUETOOTH",
+                                            deviceName = resolvedDeviceName,
+                                            primaryQuality = "A2DP conectado",
+                                            secondaryDetails = "El dispositivo no reportó detalles del códec",
+                                            nowPlaying = nowPlaying,
+                                            updatedTime = timeStr
+                                        )
+                                    )
+                                }
+                            }
+                        } else {
+                            onResult(
+                                AudioQualitySnapshot(
+                                    outputBadge = "BLUETOOTH",
+                                    deviceName = resolvedDeviceName,
+                                    primaryQuality = "A2DP conectado",
+                                    secondaryDetails = "Activa Shizuku para leer códec en Android 17",
+                                    nowPlaying = nowPlaying,
+                                    updatedTime = timeStr
+                                )
                             )
-                        )
+                        }
                     }
 
                     override fun onServiceDisconnected(profile: Int) {}
