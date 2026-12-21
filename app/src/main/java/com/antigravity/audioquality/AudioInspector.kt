@@ -196,7 +196,8 @@ object AudioInspector {
             val rateStr = formatHz(af.sampleRateHz)
             val bitsStr = normalizeAfBits(af.halFormatLabel ?: af.formatLabel)
             val isBitPerfect = af.flags?.contains("BIT_PERFECT", ignoreCase = true) == true
-            val isDirect = af.flags?.contains("DIRECT", ignoreCase = true) == true
+            val isDirect = af.threadType.equals("DIRECT", ignoreCase = true) ||
+                af.flags?.contains("DIRECT", ignoreCase = true) == true
             val isHiRes = af.sampleRateHz >= 88200
             val modeTag = when {
                 isBitPerfect -> "BIT-PERFECT"

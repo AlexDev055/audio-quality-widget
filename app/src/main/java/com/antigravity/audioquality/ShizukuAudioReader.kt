@@ -10,6 +10,7 @@ import java.util.concurrent.Executors
 
 data class AudioFlingerInfo(
     val deviceTypeLabel: String,
+    val threadType: String?,
     val sampleRateHz: Int?,
     val formatLabel: String?,
     val halFormatLabel: String?,
@@ -210,14 +211,17 @@ object ShizukuAudioReader {
     ): AudioFlingerInfo? {
         if (raw.isBlank()) return null
 
-        val blocks = raw.split(Regex("(?=Output thread )"))
-            .filter { it.startsWith("Output thread ") }
+        val blocks = raw.split(Regex("(?=(?:- )?Output thread )"))
+            .filter { it.startsWith("Output thread ") || it.startsWith("- Output thread ") }
 
         if (blocks.isEmpty()) return null
 
         val parsed = blocks.map { block ->
             val deviceMatch = Regex("""Output device:.*?\(([^)]+)\)""").find(block)
             val deviceLabel = deviceMatch?.groupValues?.get(1)?.trim() ?: ""
+
+            val threadTypeMatch = Regex("""type \d+ \(([^)]+)\)""").find(block)
+            val threadType = threadTypeMatch?.groupValues?.get(1)?.trim()
 
             val rateMatch = Regex("""Sample rate:\s*(\d+)\s*Hz""").find(block)
             val sampleRate = rateMatch?.groupValues?.get(1)?.toIntOrNull()
@@ -246,8 +250,9 @@ object ShizukuAudioReader {
             val flagsMatch = Regex("""Flags:\s*([^\n]+)""").find(block)
             val flags = flagsMatch?.groupValues?.get(1)?.trim()
 
-            val activeTracksMatch = Regex("""(\d+)\s+active tracks""", RegexOption.IGNORE_CASE).find(block)
-            val activeTracksCount = activeTracksMatch?.groupValues?.get(1)?.toIntOrNull()
+            val activeTracksMatch = Regex("""activeTracks:(\d+)|(\d+)\s+active tracks""", RegexOption.IGNORE_CASE).find(block)
+            val activeTracksCount = (activeTracksMatch?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
+                ?: activeTracksMatch?.groupValues?.get(2)?.takeIf { it.isNotBlank() })?.toIntOrNull()
 
             // Try to find active track sample rate inside the thread block
             val trackRateMatch = Regex("""\s(\d{4,6})\s+(?:PCM|0x)""").find(block)
@@ -255,6 +260,7 @@ object ShizukuAudioReader {
 
             AudioFlingerInfo(
                 deviceTypeLabel = deviceLabel,
+                threadType = threadType,
                 sampleRateHz = sampleRate,
                 formatLabel = format,
                 halFormatLabel = halFormat,
@@ -267,13 +273,16 @@ object ShizukuAudioReader {
             )
         }
 
-        // Pick best matching thread
-        val activeThreads = parsed.filter { !it.isStandby }
+        // Pick best matching thread: active tracks > not standby > device match
+        val withTracks = parsed.filter { (it.activeTracksCount ?: 0) > 0 }
+        val activeThreads = withTracks.ifEmpty { parsed.filter { !it.isStandby } }
         val pool = activeThreads.ifEmpty { parsed }
 
         return when {
             preferUsb -> pool.firstOrNull {
                 it.deviceTypeLabel.contains("USB", ignoreCase = true)
+            } ?: pool.firstOrNull {
+                it.threadType.equals("DIRECT", ignoreCase = true)
             } ?: pool.firstOrNull()
             preferBt -> pool.firstOrNull {
                 it.deviceTypeLabel.contains("BLUETOOTH", ignoreCase = true) ||
