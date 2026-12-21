@@ -194,26 +194,35 @@ object AudioInspector {
             }
 
             val rateStr = formatHz(af.sampleRateHz)
-            val fmtStr = af.formatLabel
-                ?.replace("PCM ", "")
-                ?.replace("packed", "")
-                ?.trim()
+            val bitsStr = normalizeAfBits(af.halFormatLabel ?: af.formatLabel)
             val isBitPerfect = af.flags?.contains("BIT_PERFECT", ignoreCase = true) == true
             val isDirect = af.flags?.contains("DIRECT", ignoreCase = true) == true
+            val isHiRes = af.sampleRateHz >= 88200
             val modeTag = when {
                 isBitPerfect -> "BIT-PERFECT"
                 isDirect -> "DIRECT"
                 af.isStandby -> "En espera"
+                isHiRes -> "Hi-Res"
                 else -> "En vivo"
             }
 
-            val primary = listOfNotNull(rateStr, fmtStr, modeTag).joinToString(" · ")
+            val primary = listOfNotNull(rateStr, bitsStr, modeTag).joinToString(" · ")
+
+            val extraParts = mutableListOf<String>()
+            if (af.trackSampleRateHz != null) {
+                if (af.trackSampleRateHz == af.sampleRateHz) {
+                    extraParts.add("Sin resampleo")
+                } else {
+                    extraParts.add("Resampleado (${formatHz(af.trackSampleRateHz)} → $rateStr)")
+                }
+            }
+            af.channelLabel?.let { extraParts.add(it) }
+            af.latencyMs?.let { extraParts.add("${it} ms") }
+
             val ratesText = formatSampleRates(device.sampleRates)
-            val bitsText = formatEncodings(device.encodings)
-            val capParts = mutableListOf<String>()
-            if (ratesText.isNotBlank()) capParts.add("DAC: $ratesText")
-            if (bitsText.isNotBlank()) capParts.add(bitsText)
-            val secondary = capParts.joinToString(" · ").ifBlank { base.secondaryDetails }
+            if (ratesText.isNotBlank()) extraParts.add("DAC: $ratesText")
+
+            val secondary = extraParts.joinToString(" · ").ifBlank { base.secondaryDetails }
 
             onResult(
                 base.copy(
@@ -221,6 +230,19 @@ object AudioInspector {
                     secondaryDetails = secondary
                 )
             )
+        }
+    }
+
+    private fun normalizeAfBits(rawFormat: String?): String? {
+        if (rawFormat.isNullOrBlank()) return null
+        val lower = rawFormat.lowercase()
+        return when {
+            lower.contains("float") -> "32-bit Float"
+            lower.contains("8.24") || lower.contains("24-bit") || lower.contains("24_bit") -> "24-bit"
+            lower.contains("32-bit") || lower.contains("32_bit") -> "32-bit"
+            lower.contains("16-bit") || lower.contains("16_bit") -> "16-bit"
+            lower.contains("dsd") -> "DSD"
+            else -> rawFormat.replace("PCM ", "").trim().takeIf { it.isNotBlank() }
         }
     }
 

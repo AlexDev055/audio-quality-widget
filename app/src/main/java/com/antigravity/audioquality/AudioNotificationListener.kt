@@ -68,16 +68,27 @@ class AudioNotificationListener : NotificationListenerService() {
         }
     }
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val delayedRefreshRunnable = Runnable {
+        AudioQualityWidgetProvider.refreshAllWidgets(applicationContext)
+    }
+
+    private fun triggerDelayedRefresh() {
+        AudioQualityWidgetProvider.refreshAllWidgets(applicationContext)
+        mainHandler.removeCallbacks(delayedRefreshRunnable)
+        mainHandler.postDelayed(delayedRefreshRunnable, 1200L)
+    }
+
     private fun registerControllerCallbacks(controllers: List<MediaController>) {
         clearControllerCallbacks()
         controllers.forEach { controller ->
             val cb = object : MediaController.Callback() {
                 override fun onPlaybackStateChanged(state: android.media.session.PlaybackState?) {
-                    AudioQualityWidgetProvider.refreshAllWidgets(applicationContext)
+                    triggerDelayedRefresh()
                 }
 
                 override fun onMetadataChanged(metadata: android.media.MediaMetadata?) {
-                    AudioQualityWidgetProvider.refreshAllWidgets(applicationContext)
+                    triggerDelayedRefresh()
                 }
             }
             controller.registerCallback(cb)

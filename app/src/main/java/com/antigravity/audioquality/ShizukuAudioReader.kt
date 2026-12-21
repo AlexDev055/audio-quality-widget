@@ -12,9 +12,13 @@ data class AudioFlingerInfo(
     val deviceTypeLabel: String,
     val sampleRateHz: Int?,
     val formatLabel: String?,
+    val halFormatLabel: String?,
+    val channelLabel: String?,
+    val latencyMs: Int?,
     val flags: String?,
     val isStandby: Boolean,
-    val trackSampleRateHz: Int?
+    val trackSampleRateHz: Int?,
+    val activeTracksCount: Int?
 )
 
 data class BtDumpsysCodec(
@@ -218,8 +222,23 @@ object ShizukuAudioReader {
             val rateMatch = Regex("""Sample rate:\s*(\d+)\s*Hz""").find(block)
             val sampleRate = rateMatch?.groupValues?.get(1)?.toIntOrNull()
 
-            val formatMatch = Regex("""Format:\s*0x[0-9a-fA-F]+\s*\(([^)]+)\)""").find(block)
+            val formatMatch = Regex("""(?<!HAL )Format:\s*0x[0-9a-fA-F]+\s*\(([^)]+)\)""").find(block)
             val format = formatMatch?.groupValues?.get(1)?.trim()
+
+            val halFormatMatch = Regex("""HAL format:\s*0x[0-9a-fA-F]+\s*\(([^)]+)\)""").find(block)
+            val halFormat = halFormatMatch?.groupValues?.get(1)?.trim()
+
+            val channelCountMatch = Regex("""Channel count:\s*(\d+)""").find(block)
+            val channelMaskMatch = Regex("""Channel mask:.*?\(([^)]+)\)""").find(block)
+            val channelLabel = when {
+                channelMaskMatch?.groupValues?.get(1)?.contains("STEREO", ignoreCase = true) == true -> "Estéreo"
+                channelMaskMatch?.groupValues?.get(1)?.contains("MONO", ignoreCase = true) == true -> "Mono"
+                channelCountMatch != null -> "${channelCountMatch.groupValues[1]} ch"
+                else -> null
+            }
+
+            val latencyMatch = Regex("""Latency:\s*(\d+)\s*ms""").find(block)
+            val latencyMs = latencyMatch?.groupValues?.get(1)?.toIntOrNull()
 
             val standbyMatch = Regex("""Standby:\s*(yes|no)""", RegexOption.IGNORE_CASE).find(block)
             val isStandby = standbyMatch?.groupValues?.get(1)?.equals("yes", ignoreCase = true) ?: true
@@ -227,17 +246,24 @@ object ShizukuAudioReader {
             val flagsMatch = Regex("""Flags:\s*([^\n]+)""").find(block)
             val flags = flagsMatch?.groupValues?.get(1)?.trim()
 
+            val activeTracksMatch = Regex("""(\d+)\s+active tracks""", RegexOption.IGNORE_CASE).find(block)
+            val activeTracksCount = activeTracksMatch?.groupValues?.get(1)?.toIntOrNull()
+
             // Try to find active track sample rate inside the thread block
-            val trackRateMatch = Regex("""\s(\d{4,6})\s+PCM""").find(block)
+            val trackRateMatch = Regex("""\s(\d{4,6})\s+(?:PCM|0x)""").find(block)
             val trackRate = trackRateMatch?.groupValues?.get(1)?.toIntOrNull()
 
             AudioFlingerInfo(
                 deviceTypeLabel = deviceLabel,
                 sampleRateHz = sampleRate,
                 formatLabel = format,
+                halFormatLabel = halFormat,
+                channelLabel = channelLabel,
+                latencyMs = latencyMs,
                 flags = flags,
                 isStandby = isStandby,
-                trackSampleRateHz = trackRate
+                trackSampleRateHz = trackRate,
+                activeTracksCount = activeTracksCount
             )
         }
 
@@ -261,12 +287,14 @@ object ShizukuAudioReader {
     private fun parseBluetoothDumpsys(raw: String): BtDumpsysCodec? {
         if (raw.isBlank()) return null
 
-        // Look for mCurrentCodecConfig or codecType/codecName
-        val line = raw.lines().firstOrNull {
-            it.contains("mCurrentCodecConfig", ignoreCase = true) ||
-                it.contains("codecType:", ignoreCase = true) ||
-                it.contains("codecName", ignoreCase = true)
-        } ?: return null
+        // Strictly prioritize mCurrentCodecConfig (avoid matching mCodecsLocalCapabilities)
+        val lines = raw.lines()
+        val line = lines.firstOrNull { it.contains("mCurrentCodecConfig", ignoreCase = true) }
+            ?: lines.firstOrNull {
+                !it.contains("Capabilities", ignoreCase = true) &&
+                    (it.contains("codecName", ignoreCase = true) || it.contains("codecType:", ignoreCase = true))
+            }
+            ?: return null
 
         val codecName = Regex("""codecName:([^,\s}]+)""").find(line)?.groupValues?.get(1)
             ?: Regex("""codecType:([^,\s}]+)""").find(line)?.groupValues?.get(1)
